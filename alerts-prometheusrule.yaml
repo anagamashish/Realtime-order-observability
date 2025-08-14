@@ -1,0 +1,23 @@
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: order-api-slo-alerts
+  namespace: orders-obsv
+spec:
+  groups:
+  - name: order-api-slo
+    rules:
+    - alert: HighErrorRate
+      expr: sum(rate(http_requests_total{endpoint="/orders",status!~"2.."}[5m])) / sum(rate(http_requests_total{endpoint="/orders"}[5m])) > 0.02
+      for: 10m
+      labels: { severity: page }
+      annotations:
+        summary: "Order API error rate > 2%"
+        description: "Investigate /orders failures and roll back if needed."
+    - alert: HighLatencyP95
+      expr: histogram_quantile(0.95, sum(rate(request_latency_ms_bucket[5m])) by (le)) > 250
+      for: 10m
+      labels: { severity: ticket }
+      annotations:
+        summary: "Order API p95 latency > 250ms"
+        description: "Degraded latency for Order API requests."

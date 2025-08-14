@@ -1,0 +1,50 @@
+name: ci-cd
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+jobs:
+  build-test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: '3.11' }
+      - name: Install deps
+        run: pip install -r services/order-api/requirements.txt
+      - name: Build images
+        run: |
+          docker build -t ${{ secrets.REGISTRY }}/order-api:${{ github.sha }} services/order-api
+          docker build -t ${{ secrets.REGISTRY }}/alert-webhook:${{ github.sha }} services/alert-webhook
+      - name: Login & Push
+        if: ${{ github.ref == 'refs/heads/main' }}
+        run: |
+          echo ${{ secrets.REGISTRY_PASSWORD }} | docker login ${{ secrets.REGISTRY }} -u ${{ secrets.REGISTRY_USER }} --password-stdin
+          docker push ${{ secrets.REGISTRY }}/order-api:${{ github.sha }}
+          docker push ${{ secrets.REGISTRY }}/alert-webhook:${{ github.sha }}
+  deploy:
+    needs: build-test
+    if: ${{ github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Replace image tags
+        run: |
+          sed -i 's|ghcr.io/your-user/order-api:latest|${{ secrets.REGISTRY }}/order-api:${{ github.sha }}|' k8s/base/deployment.yaml
+          sed -i 's|ghcr.io/your-user/alert-webhook:latest|${{ secrets.REGISTRY }}/alert-webhook:${{ github.sha }}|' k8s/monitoring/alert-webhook.yaml
+      - uses: azure/setup-kubectl@v4
+      - name: Configure kubeconfig
+        run: |
+          mkdir -p ~/.kube
+          echo "${{ secrets.KUBE_CONFIG }}" | base64 -d > ~/.kube/config
+      - name: Apply manifests
+        run: |
+          kubectl apply -f k8s/base/namespace.yaml
+          kubectl apply -f k8s/base/deployment.yaml
+          kubectl apply -f k8s/base/service.yaml
+          kubectl apply -f k8s/base/hpa.yaml
+          kubectl apply -f k8s/base/ingress.yaml
+          kubectl apply -f k8s/monitoring/prometheus.yaml
+          kubectl apply -f k8s/monitoring/alerts-prometheusrule.yaml
+          kubectl apply -f k8s/monitoring/auto-remediation-job.yaml
+          kubectl apply -f k8s/monitoring/alert-webhook.yaml
